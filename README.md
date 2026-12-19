@@ -2,8 +2,8 @@
 
 This source-only example uses the existing demo environment with Python 3.10+
 and PyJWT[crypto] (tested with 2.13.0). Run from the repository root with
-`python3 -B sdk/python/test_authika.py`. Use the live runner only with the
-[synthetic issuer](../../docs/oidc-demo.md). Never use real credentials.
+`python3 -B test_authika.py`. Use the live runner only with the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md). Never use real credentials.
 
 ## Callback contract
 
@@ -47,10 +47,11 @@ Never log inputs, exception chains or tracebacks containing local variables.
 Tests use ephemeral RSA keys and simulated HTTP responses for rejection of
 incorrect signatures, issuers, audiences, nonce and expiry, replay races,
 timeout, redirects, authorization failures and redacted public errors.
-`python3 -B sdk/python/live.py` reads one harness-generated JSON object from
+`python3 -B live.py` reads one harness-generated JSON object from
 stdin containing `issuer`, `audience`, `jwks`, `nonce`, `id_token` and
 `access_token`. It checks actual UserInfo and rejects a second use.
 The harness supplies trusted transaction inputs for testing only.
 
 Production use requires human security review, protected transport, key
 rotation, dependency review and durable transaction management.
+Install from the extracted directory with `python -m pip install .`.
