@@ -5,6 +5,7 @@ import json
 import math
 import re
 from threading import Lock
+from time import monotonic
 
 import jwt
 
@@ -14,44 +15,129 @@ class VerificationError(Exception):
 
 
 class Unavailable(Exception):
-    """The scoped UserInfo call could not complete."""
+    """The issuer could not be reached or key lookups are cooling down."""
 
 
 def _text(value):
     return isinstance(value, str) and 0 < len(value) <= 256
 
 
-class Login:
-    """One trusted pending login, shared by competing callback handlers."""
+def _timeout(value):
+    if type(value) not in (int, float) or not 0 < value <= 10 or not math.isfinite(value):
+        raise ValueError("invalid timeout")
+    return value
 
-    def __init__(self, issuer, audience, jwks, nonce, *, timeout=3.0):
-        if issuer not in ("http://127.0.0.1:8081/east", "http://127.0.0.1:8081/west"):
-            raise ValueError("unsupported issuer")
-        realm = issuer.rsplit("/", 1)[1]
-        if audience != realm + "-web" or not _text(nonce):
-            raise ValueError("invalid transaction")
-        if type(timeout) not in (int, float) or not 0 < timeout <= 10 or not math.isfinite(timeout):
-            raise ValueError("invalid timeout")
-        try:
-            # The synthetic issuer publishes exactly one realm-specific key.
-            key, = jwks["keys"]
-            if (not _text(key["kid"]) or key["kty"] != "RSA"
+
+def _realm(issuer):
+    if issuer not in ("http://127.0.0.1:8081/east", "http://127.0.0.1:8081/west"):
+        raise ValueError("unsupported issuer")
+    return issuer.rsplit("/", 1)[1]
+
+
+def _keys(jwks):
+    """Import one key, or two while a rotation overlaps. Reject the whole set otherwise."""
+    try:
+        if not isinstance(jwks["keys"], list) or len(jwks["keys"]) > 2:
+            raise ValueError
+        result = {}
+        for key in jwks["keys"]:
+            if (not _text(key["kid"]) or key["kid"] in result or key["kty"] != "RSA"
                     or key.get("alg", "RS256") != "RS256"
                     or key.get("use", "sig") != "sig"
                     or key.get("key_ops", ["verify"]) != ["verify"]
                     or "d" in key):
                 raise ValueError
             public = jwt.PyJWK.from_dict(key, algorithm="RS256").key
-            if public.key_size < 2048:
+            if not 2048 <= public.key_size <= 4096:
                 raise ValueError
-        except (jwt.PyJWTError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-            raise ValueError("invalid signing key") from None
-        self._kid = key["kid"]
-        self._key = public
+            result[key["kid"]] = public
+        return result
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        raise ValueError("invalid signing key") from None
+
+
+def _fetch(path, timeout, bearer=None):
+    """Read one JSON document from the fixed issuer without redirects or retries."""
+    connection = HTTPConnection("127.0.0.1", 8081, timeout=timeout)
+    try:
+        connection.request("GET", path, headers={"Authorization": "Bearer " + bearer} if bearer else {})
+        response = connection.getresponse()
+        if response.status in (401, 403):
+            raise VerificationError("login rejected")
+        if response.status != 200:
+            raise Unavailable("issuer unavailable")
+        limit = 4096 if bearer else 16384
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise VerificationError("login rejected")
+        return json.loads(body)
+    except (OSError, HTTPException, ValueError, RecursionError):
+        raise Unavailable("issuer unavailable") from None
+    finally:
+        connection.close()
+
+
+class KeyCache:
+    """Public keys of one realm, shared by all of its logins.
+
+    Keys expire after 60 seconds. Lookups start at most every five seconds,
+    including for unknown key IDs, and concurrent callers share one request.
+    """
+
+    def __init__(self, issuer, timeout=3.0):
+        self._path = f"/{_realm(issuer)}/keys"
+        self._issuer = issuer
+        self._timeout = _timeout(timeout)
+        self._lock = Lock()
+        self._keys = {}
+        self._until = self._retry = -math.inf
+
+    def _find(self, kid):
+        # Holding the lock during the bounded request makes callers wait for its result.
+        with self._lock:
+            now = monotonic()
+            if now < self._until and kid in self._keys:
+                return self._keys[kid]
+            if now < self._retry:
+                if now < self._until:
+                    raise VerificationError("login rejected")
+                raise Unavailable("issuer unavailable")
+            self._retry = now + 5
+            # An outage leaves unexpired keys usable. Any answer replaces them.
+            answer = _fetch(self._path, self._timeout)
+            self._keys, self._until = {}, now + 60
+            try:
+                self._keys = _keys(answer)
+            except ValueError:
+                pass
+            if kid not in self._keys:
+                raise VerificationError("login rejected")
+            return self._keys[kid]
+
+
+class Login:
+    """One trusted pending login, shared by competing callback handlers.
+
+    Pass a KeyCache to follow key rotation, or a trusted JWKS dictionary to pin keys.
+    """
+
+    def __init__(self, issuer, audience, jwks, nonce, *, timeout=3.0):
+        realm = _realm(issuer)
+        if audience != realm + "-web" or not _text(nonce):
+            raise ValueError("invalid transaction")
+        self._timeout = _timeout(timeout)
+        if isinstance(jwks, KeyCache):
+            if jwks._issuer != issuer:
+                raise ValueError("invalid transaction")
+            self._find = jwks._find
+        else:
+            pinned = _keys(jwks)
+            if not pinned:
+                raise ValueError("invalid signing key")
+            self._find = pinned.get
         self._issuer = issuer
         self._path = f"/{realm}/userinfo"
         self._audience = audience
-        self._timeout = timeout
         self._nonce = nonce
         self._lock = Lock()
 
@@ -67,10 +153,14 @@ class Login:
                     or not re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", access_token)):
                 raise ValueError
             header = jwt.get_unverified_header(id_token)
-            if header != {"kid": self._kid, "alg": "RS256", "typ": "JWT"}:
+            kid = header.get("kid")
+            if not _text(kid) or header != {"kid": kid, "alg": "RS256", "typ": "JWT"}:
+                raise ValueError
+            key = self._find(kid)
+            if key is None:
                 raise ValueError
             claims = jwt.decode(
-                id_token, self._key, algorithms=["RS256"],
+                id_token, key, algorithms=["RS256"],
                 issuer=self._issuer, audience=self._audience,
                 options={"strict_aud": True, "require": ["iss", "aud", "sub", "nonce", "iat", "exp"]},
             )
@@ -88,18 +178,5 @@ class Login:
         return await asyncio.to_thread(self.verify, id_token, access_token)
 
     def _check_userinfo(self, bearer, subject):
-        connection = HTTPConnection("127.0.0.1", 8081, timeout=self._timeout)
-        try:
-            connection.request("GET", self._path, headers={"Authorization": "Bearer " + bearer})
-            response = connection.getresponse()
-            if response.status in (401, 403):
-                raise VerificationError("login rejected")
-            if response.status != 200:
-                raise Unavailable("userinfo unavailable")
-            body = response.read(4097)
-            if len(body) > 4096 or json.loads(body) != {"sub": subject}:
-                raise VerificationError("login rejected")
-        except (OSError, HTTPException, ValueError, RecursionError):
-            raise Unavailable("userinfo unavailable") from None
-        finally:
-            connection.close()
+        if _fetch(self._path, self._timeout, bearer) != {"sub": subject}:
+            raise VerificationError("login rejected")

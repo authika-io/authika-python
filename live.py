@@ -3,12 +3,12 @@ import asyncio
 import json
 import sys
 
-from authika import Login, VerificationError
+from authika import KeyCache, Login, VerificationError
 
 
 async def run():
     data = json.load(sys.stdin)
-    login = Login(data["issuer"], data["audience"], data["jwks"], data["nonce"])
+    login = Login(data["issuer"], data["audience"], KeyCache(data["issuer"]), data["nonce"])
     tokens = data["id_token"], data["access_token"]
     subject = await login.verify_async(*tokens)
     if subject != data["issuer"].rsplit("/", 1)[1] + "-alice":

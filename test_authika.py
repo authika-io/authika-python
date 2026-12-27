@@ -8,7 +8,8 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 
-from authika import Login, Unavailable, VerificationError
+import authika
+from authika import KeyCache, Login, Unavailable, VerificationError
 
 
 ISSUER = "http://127.0.0.1:8081/east"
@@ -55,7 +56,8 @@ class LoginTests(unittest.TestCase):
     def test_invalid_configuration(self):
         for config in [dict(issuer=ISSUER + "/.."), dict(audience="west-web"),
                        dict(nonce=""), dict(timeout=0), dict(timeout=float("nan")),
-                       dict(jwks={"keys": [self.jwk, self.jwk]}),
+                       dict(jwks={"keys": [self.jwk, self.jwk]}), dict(jwks={"keys": []}),
+                       dict(jwks=KeyCache("http://127.0.0.1:8081/west")),
                        dict(jwks={"keys": [self.jwk | {"use": "enc"}]})]:
             with self.assertRaises(ValueError):
                 self.new(**config)
@@ -108,6 +110,109 @@ class LoginTests(unittest.TestCase):
             outcomes = list(pool.map(attempt, range(8)))
         self.assertEqual(outcomes.count("east-alice"), 1)
         self.conn.request.assert_called_once()
+
+
+class KeyCacheTests(LoginTests):
+    """Run every login check through the cache, then exercise rotation."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.next = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.next_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(cls.next.public_key()))
+        cls.next_jwk["kid"] = "next"
+
+    def setUp(self):
+        self.now = 0.0
+        self.fetches = 0
+        self.keys = lambda: [self.jwk]
+        clock = patch("authika.monotonic", lambda: self.now)
+        fetch = patch("authika._fetch", self.fetch)
+        for patcher in (clock, fetch):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        super().setUp()
+
+    def fetch(self, path, timeout, bearer=None):
+        if bearer is None:
+            self.assertEqual(path, "/east/keys")
+            self.fetches += 1
+            return {"keys": self.keys()}
+        return self.original(path, timeout, bearer)
+
+    original = staticmethod(authika._fetch)
+
+    def new(self, **overrides):
+        return super().new(**dict(jwks=KeyCache(ISSUER)) | overrides)
+
+    def attempt(self, cache, **claims):
+        return self.new(jwks=cache).verify(self.sign(**claims), "private_bearer")
+
+    def rejected(self, error, cache, **claims):
+        with self.assertRaises(error) as caught:
+            self.attempt(cache, **claims)
+        self.assertNotIn("private", str(caught.exception))
+
+    def test_rollover_refreshes_once(self):
+        cache = KeyCache(ISSUER)
+        self.attempt(cache)
+        pending = self.new(jwks=cache)
+        self.keys = lambda: [self.next_jwk, self.jwk]
+        rotated = dict(kid="next", key=self.next)
+        self.rejected(VerificationError, cache, **rotated)
+        self.assertEqual(self.fetches, 1)
+        self.now = 5.0
+        # A login started before the rotation resolves the key at the callback.
+        pending.verify(self.sign(**rotated), "private_bearer")
+        self.attempt(cache)
+        self.assertEqual(self.fetches, 2)
+        self.rejected(VerificationError, cache, kid="next")
+
+    def test_concurrent_lookups_share_one_request(self):
+        cache = KeyCache(ISSUER)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: self.attempt(cache), range(8)))
+        self.assertEqual(results, ["east-alice"] * 8)
+        self.assertEqual(self.fetches, 1)
+
+    def test_outage_and_expiry_fail_closed(self):
+        cache = KeyCache(ISSUER)
+        self.attempt(cache)
+
+        def outage():
+            raise Unavailable("userinfo unavailable")
+        self.keys = outage
+        self.now = 59.0
+        self.rejected(Unavailable, cache, kid="next")
+        self.attempt(cache)
+        self.now = 64.0
+        self.rejected(Unavailable, cache)
+        self.assertEqual(self.fetches, 3)
+        self.rejected(Unavailable, cache)
+        self.assertEqual(self.fetches, 3)
+
+    def test_revocation_and_invalid_sets_clear_the_cache(self):
+        for keys in ([], [self.jwk, self.jwk], [self.jwk, self.next_jwk, self.jwk | {"kid": "third"}],
+                     [self.jwk | {"d": "private"}], None):
+            self.now = 0.0
+            self.keys = lambda: [self.jwk]
+            cache = KeyCache(ISSUER)
+            self.attempt(cache)
+            self.keys = lambda: keys
+            self.now = 5.0
+            self.rejected(VerificationError, cache, kid="next")
+            self.rejected(VerificationError, cache)
+
+    def test_snapshot_accepts_rollover_pair(self):
+        pair = {"keys": [self.next_jwk, self.jwk]}
+        self.new(jwks=pair).verify(*self.tokens)
+        self.new(jwks=pair).verify(self.sign(kid="next", key=self.next), "private_bearer")
+        self.assertEqual(self.fetches, 0)
+
+    def test_invalid_cache_configuration(self):
+        for config in [("http://127.0.0.1:8081/other",), (ISSUER, 0)]:
+            with self.assertRaises(ValueError):
+                KeyCache(*config)
 
 
 if __name__ == "__main__":
