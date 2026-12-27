@@ -11,4 +11,4 @@ requires-python = ">=3.12"
 dependencies = ["PyJWT[crypto]==2.13.0"]
 
 [tool.setuptools]
-py-modules = ["authika"]
+py-modules = ["authika", "authika_admin", "authika_contract"]
