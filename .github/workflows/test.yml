@@ -10,3 +10,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3.12 -m venv .venv && .venv/bin/pip install . && .venv/bin/python -B test_authika.py && .venv/bin/python -B test_admin.py
+      - run: .venv/bin/pip install mypy==2.5.0 && .venv/bin/mypy --strict authika

@@ -1,55 +1,73 @@
-# Python backend SDK for the synthetic issuer (#153)
+# Authika Python backend SDK
 
-This source-only example uses the existing demo environment with Python 3.10+
-and PyJWT[crypto] (tested with 2.13.0). Run from the repository root with
-`python3 -B test_authika.py` and `python3 -B test_admin.py`. Use the live runner only with the
-[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md). Never use real credentials.
+Use Python 3.12 or later. The package needs PyJWT with its cryptography extra
+and includes type hints. It is a pre-release without a human security review,
+so do not use it for real identities yet. Install it from a checkout with
+`python -m pip install .`.
 
-## Callback contract
-
-Before redirecting the browser, generate a fresh random nonce and bind a
-single `Login` object to the server-side transaction. Create one `KeyCache`
-per realm from trusted configuration and share it. You can pass a trusted JWKS
-dictionary instead to pin one or two keys. Do not select keys or servers from
-incoming tokens. Validate state, callback issuer and PKCE before passing the
-exchange result to the same object. With this directory on the import path:
+## Check a sign-in
 
 ```python
-from authika import KeyCache, Login
+from authika import Client
 
-east_keys = KeyCache("http://127.0.0.1:8081/east")  # once per process
+# Once per realm. Issuer and audience come from trusted configuration.
+client = Client("https://login.example.com/realms/demo", "web")
 
-login = Login("http://127.0.0.1:8081/east", "east-web", east_keys, nonce)
-# Retain this instance across the redirect. In an asynchronous callback:
-subject = await login.verify_async(id_token, access_token)
+# During authorization, keep this object with one server-side transaction.
+login = client.login(nonce)
+# After state and PKCE checks, using the issuer's token response:
+identity = login.verify(id_token, access_token)
+print(identity.issuer, identity.subject)
 ```
 
-For synchronous code call `login.verify(id_token, access_token)` instead.
-One attempt consumes the object even on failure. Reject unknown, expired and
-repeated callbacks. Never recreate the object from a replayed request.
-The lock serializes consumption within one process. Multi-process deployments
-would require an atomic shared transaction store and expiry policy.
+In asynchronous code, `await login.verify_async(id_token, access_token)` does
+the same in a worker thread. Cancelling it does not stop the running worker.
 
-Only the two fixed loopback demo issuers and their assigned web clients are
-accepted. The ID token must match the synthetic RS256 profile, exact issuer,
-single audience, nonce and time constraints. Only after verification will the
-client send the opaque access token to the same realm's UserInfo route and
-require a matching subject. No redirects, retries or caller-provided paths.
-This corroborates identity for the demo. It cannot bind an access token to a
-particular login for the same subject or authorize access to an arbitrary API.
+The call checks the ID token first. Only then does it send the access token to
+the issuer and require the same person. Use issuer and subject together as the
+account key, because two realms can have the same subject.
+`client.user_info(access_token)` checks again later that the session is alive.
 
-Handle `VerificationError` by denying login and `Unavailable` by failing closed
-and starting a new transaction if needed. The timeout bounds individual socket
-operations in seconds (default 3, maximum 10). Cancellation of the async
-wrapper cannot stop an already running worker. Limit concurrent work externally.
-Never log inputs, exception chains or tracebacks containing local variables.
+- Use a fresh random nonce and bind state to the initiating browser. One
+  attempt consumes the login, even on failure and between threads. Never create
+  it again from a replayed request. Several processes need a shared store that
+  consumes each transaction atomically.
+- `VerificationError` means that the sign-in is invalid, `Unavailable` that the
+  issuer gave no usable answer. Start a new authorization after either.
+- Never log inputs, or tracebacks that contain local variables.
+
+| Argument | Meaning |
+| --- | --- |
+| `issuer` | HTTPS URL of the realm. HTTP works only on `127.0.0.1` and `[::1]` |
+| `audience` | Client ID in that realm |
+| `timeout` | Seconds for each whole request, 3 by default and at most 10. Looking up the host name is not included |
+| `jwks` | One to three trusted keys, which replace the lookup at the issuer |
+
+The issuer's endpoints come from its discovery document. They are read once and
+must lie below the issuer. Requests use no redirects, proxies or retries. HTTPS
+uses the system's trusted certificates or `SSL_CERT_FILE`.
+
+ID tokens need RS256, the exact issuer, a sole audience, the nonce, a subject and
+a lifetime of at most 300 seconds. Issue times up to 60 seconds ahead are
+accepted, because clocks differ. The shared rules are in the
+[SDK contract](https://github.com/authika-io/authika/blob/main/docs/sdk-contract.md).
 
 Keys are cached for 60 seconds. Lookups start at most every five
-seconds, also for unknown key IDs, and concurrent callers share one. Both keys
+seconds, also for unknown key IDs, and concurrent callers share one. All keys
 of a rotation are accepted. An outage leaves unexpired keys usable, and an
 empty or malformed key set clears the cache at once, so sign-in fails closed.
 A revoked key can stay trusted for up to 60 seconds when nothing triggers a
 lookup.
+
+`Client.demo` accepts only the two
+[synthetic issuers](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+on port 8081 with their web clients.
+
+### Changes from earlier previews
+
+`Client` replaces the `KeyCache` and `Login` constructors. `verify` returns an
+`Identity` instead of the subject. The admin client moved from `authika_admin`
+to `authika` and returns objects instead of dictionaries.
 
 ## Admin client
 
@@ -58,13 +76,13 @@ The client manages users and clients of one realm in the
 on port 8082. Read the credential from a protected file and never log it.
 
 ```python
-from authika_admin import Admin
+from authika import Admin
 
 users = Admin("east", credential).users
 record = users.create("alice", "demo")
-users.disable("alice", record["version"])
+users.disable("alice", record.version)
 for user in users.all():
-    print(user["id"], user["enabled"])
+    print(user.id, user.enabled)
 ```
 
 - Use the narrowest credential. `east-view` can only read. The platform
@@ -76,24 +94,20 @@ for user in users.all():
   have been applied, so read the record before trying again.
 - `AdminError.code` is `invalid`, `unauthorized`, `denied`, `not_found`, `conflict`,
   `unavailable` or `invalid_response`.
-- Calls block. Use `asyncio.to_thread` from asynchronous code.
+- `AsyncAdmin` offers the same operations for an event loop, with
+  `async for user in users.all()`. Cancelling a call stops the wait and not the
+  request, so a cancelled write may still be applied.
 
 Endpoint, limits and error codes come from the generated contract file. Change
 the [specification](https://github.com/authika-io/authika/tree/main/api)
 and regenerate it instead of editing that file.
 
-## Evidence and limits
+## Tests
 
-Tests use ephemeral RSA keys and simulated HTTP responses for rejection of
-incorrect signatures, issuers, audiences, nonce and expiry, replay races,
-timeout, redirects, authorization failures and redacted public errors.
-`python3 -B live.py` reads one harness-generated JSON object from
-stdin containing `issuer`, `audience`, `jwks`, `nonce`, `id_token` and
-`access_token`. It checks actual UserInfo and rejects a second use.
-The harness supplies trusted transaction inputs for testing only.
+Run `python3 -B test_authika.py` and `python3 -B test_admin.py` from the
+repository root, and `mypy --strict authika`. The tests start loopback servers
+on free ports. The Authika repository runs `live.py`, `live_admin.py` and
+`cases.py` against running issuers with synthetic input on stdin.
 
-`python3 -B live_admin.py` exercises a running administration example.
-
-Production use requires human security review, protected transport,
-dependency review and durable transaction management.
-Install from the extracted directory with `python -m pip install .`.
+Code exchange, durable transactions and human security review remain
+prerequisites for broader use.
