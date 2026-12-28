@@ -175,6 +175,11 @@ class SignIn:
         self._store: TransactionStore = MemoryStore() if store is None else store
         self._endpoint = endpoint
 
+    @property
+    def redirect_uri(self) -> str:
+        """The configured address of the callback."""
+        return self._redirect_uri
+
     def start(self) -> Start:
         """Create a sign-in for one browser."""
         url = self._endpoint.url("authorization")

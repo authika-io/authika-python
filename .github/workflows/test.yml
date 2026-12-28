@@ -10,4 +10,6 @@ jobs:
         with:
           persist-credentials: false
       - run: python3.12 -m venv .venv && .venv/bin/pip install . && .venv/bin/python -B test_authika.py && .venv/bin/python -B test_flow.py && .venv/bin/python -B test_machine.py && .venv/bin/python -B test_admin.py
+      # The tests above ran without any framework.
+      - run: .venv/bin/pip install fastapi==0.170.1 django==6.1.4 httpx==0.29.0 && .venv/bin/python -B test_web.py
       - run: .venv/bin/pip install mypy==2.5.0 && .venv/bin/mypy --strict authika

@@ -42,6 +42,55 @@ a worker thread.
 - `client_secret` authenticates an application that has a secret. `scope` starts
   with `openid`, the default.
 
+## FastAPI and Django
+
+Install the package with the extra `fastapi` or `django`. It works without both.
+
+```python
+from authika.fastapi import WebSignIn
+
+auth = WebSignIn(sign_in)
+app.include_router(auth.router)
+
+@app.get("/")
+async def home(person: Annotated[Identity, Depends(auth.required)]) -> str:
+    return person.subject
+```
+
+```python
+from authika.django import CacheStore, WebSignIn
+
+sign_in = client.sign_in("https://app.example.com/callback", store=CacheStore())
+auth = WebSignIn(sign_in)
+
+@auth.required
+def home(request):
+    return HttpResponse(request.identity.subject)
+
+urlpatterns = [path("", include(auth.urls)), path("", home)]
+```
+
+- Both add `/login`, the path of the redirect URI and `/logout`, which accepts only
+  POST.
+- `required` sends browsers without a session to `/login` and answers everyone
+  else with 401. A refused sign-in is 403, an unavailable issuer 503.
+- The browser gets a new session ID with every sign-in. Sessions with their tokens
+  stay on the server for one hour at most (`lifetime`). A sign-out elsewhere takes effect
+  here only after that. `client.user_info` checks at once.
+- `auth.session(request)` returns the whole session, for example for its access token.
+  Do not refresh it there, because other requests can use the same one.
+- FastAPI: the cookies are `HttpOnly` and `SameSite=Lax`, and with an HTTPS redirect URI also
+  `Secure` and bound to the host. Several processes need a shared `sessions` store and a
+  shared `TransactionStore`. Sites below the same domain can still send a sign-out for a
+  visitor, because `SameSite` does not separate them.
+- Django: its own sessions are used, so set `SESSION_COOKIE_SECURE`. Signed-cookie
+  sessions are refused, because they would give the tokens to the browser. A sign-in
+  empties the session. The sign-out form needs `{% csrf_token %}`. Several
+  processes need a shared cache with an atomic `add`, such as Redis or Memcached.
+  Guarded views are synchronous.
+
+Complete servers are in `examples`.
+
 ## Check tokens yourself
 
 Use this when other code handles the redirect and the code exchange.
@@ -171,9 +220,9 @@ and regenerate it instead of editing that file.
 
 ## Tests
 
-Run `python3 -B test_authika.py`, `test_flow.py`, `test_machine.py`
-and `test_admin.py` from the
-repository root, and `mypy --strict authika`. The tests start loopback servers
+Run `python3 -B test_authika.py`, `test_flow.py`, `test_machine.py`,
+`test_web.py` and `test_admin.py` from the repository root, and `mypy --strict authika`.
+`test_web.py` needs both extras and `httpx`. The tests start loopback servers
 on free ports. The Authika repository runs `live.py`, `live_admin.py`,
 `cases.py` and `flow_runner.py` against running issuers with synthetic input on stdin.
 
