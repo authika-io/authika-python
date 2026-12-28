@@ -143,7 +143,8 @@ and regenerate it instead of editing that file.
 
 ## Tests
 
-Run `python3 -B test_authika.py`, `test_flow.py` and `test_admin.py` from the
+Run `python3 -B test_authika.py`, `test_flow.py`, `test_machine.py`
+and `test_admin.py` from the
 repository root, and `mypy --strict authika`. The tests start loopback servers
 on free ports. The Authika repository runs `live.py`, `live_admin.py`,
 `cases.py` and `flow_runner.py` against running issuers with synthetic input on stdin.

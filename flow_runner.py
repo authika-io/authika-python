@@ -1,9 +1,13 @@
-"""Runs one sign-in at a time for the shared flow test. One JSON command and one answer per line."""
+"""Runs sign-ins and machine clients for the shared live tests. One JSON command and one answer per line."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import sys
 
 from authika import Client, Unavailable, VerificationError
+
+
+def report(found):
+    return dict(active=found.active, client_id=found.client_id, scopes=sorted(found.scopes))
 
 
 class Runner:
@@ -28,6 +32,25 @@ class Runner:
     def sign_out(self):
         self.session.sign_out()
         return {}
+
+    def service(self, issuer, audience, client_secret, scope):
+        self.tokens = Client(issuer, audience).service_tokens(client_secret, scope)
+        return {}
+
+    def get(self):
+        with ThreadPoolExecutor(2) as pool:
+            first, second = [pool.submit(self.tokens.get) for _ in range(2)]
+            return dict(access_token=first.result(), shared=first.result() == second.result())
+
+    def inspector(self, issuer, audience, client_secret):
+        self.inspection = Client(issuer, audience).inspector(client_secret)
+        return {}
+
+    def inspect(self, token):
+        return report(self.inspection.inspect(token))
+
+    def authorize(self, header, scope):
+        return report(self.inspection.authorize(header, scope))
 
 
 if __name__ == "__main__":

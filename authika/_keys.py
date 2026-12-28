@@ -51,6 +51,7 @@ class Endpoints(NamedTuple):
     token: str | None = None
     revocation: str | None = None
     end_session: str | None = None
+    introspection: str | None = None
 
 
 class Discovery:
@@ -83,7 +84,7 @@ class Discovery:
                     or not self._below(data.get("jwks_uri")) or not self._below(data.get("userinfo_endpoint"))):
                 raise Unavailable("issuer unavailable")
             optional = [data.get(name) for name in ("authorization_endpoint", "token_endpoint", "revocation_endpoint",
-                                                    "end_session_endpoint")]
+                                                    "end_session_endpoint", "introspection_endpoint")]
             self._known = Endpoints(data["jwks_uri"], data["userinfo_endpoint"],
                                     *(url if self._below(url) else None for url in optional))
             return self._known

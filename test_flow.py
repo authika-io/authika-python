@@ -101,6 +101,16 @@ class FlowTests(unittest.TestCase):
             self.assertRaises(VerificationError, call)
         self.assertNotIn("refresh", repr(session))
 
+    def test_sign_out_during_a_refresh(self):
+        session = self.session()
+        self.fake.drip = 0.002
+        with ThreadPoolExecutor(1) as pool:
+            late = pool.submit(session.refresh)
+            time.sleep(0.05)
+            session.sign_out()
+            self.assertRaises(VerificationError, late.result)
+        self.assertEqual(self.forms()[-1]["token"], [list(self.grants)[-1]])
+
     def test_forged_and_repeated_callbacks(self):
         other = self.flow.start()
         foreign = parse_qs(urlsplit(other.url).query)["state"][0]

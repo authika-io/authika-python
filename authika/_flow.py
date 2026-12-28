@@ -13,12 +13,11 @@ from time import monotonic
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from ._keys import Endpoints
-from ._transport import Unavailable, VerificationError, post_form
+from ._endpoint import Endpoint, is_opaque
+from ._transport import VerificationError
 
 _LIFETIME = 600.0
 _MAX_PENDING = 10000
-_OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,256}")
 _SCOPE = re.compile(r"openid( [a-z_]+)*")
 
 
@@ -65,10 +64,6 @@ def _denied() -> VerificationError:
     return VerificationError("login rejected")
 
 
-def _opaque(value: object) -> bool:
-    return isinstance(value, str) and _OPAQUE.fullmatch(value) is not None
-
-
 def _redirect(value: str) -> str:
     parts = urlsplit(value)
     loopback = parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1")
@@ -86,37 +81,18 @@ def _only(fields: Mapping[str, list[str]], name: str) -> str:
     return values[0]
 
 
-class _Endpoint:
-    """Sends forms to the issuer once. A lost answer may have consumed the code or token."""
-
-    def __init__(self, audience: str, secret: str | None, timeout: float, locate: Callable[[], Endpoints]) -> None:
-        self._audience, self._timeout, self._locate = audience, timeout, locate
-        self._authorization = None if secret is None else "Basic " + base64.b64encode(
-            f"{audience}:{secret}".encode()).decode()
-
-    def url(self, name: str) -> str:
-        url: str | None = getattr(self._locate(), name)
-        if url is None:
-            raise Unavailable("issuer unavailable")
-        return url
-
-    def post(self, name: str, form: dict[str, str]) -> Any:
-        if self._authorization is None:
-            form = {"client_id": self._audience} | form
-        return post_form(self.url(name), self._timeout, urlencode(form), self._authorization)
-
-    def tokens(self, form: dict[str, str]) -> dict[str, Any]:
-        answer = self.post("token", form)
-        if (not isinstance(answer, dict) or str(answer.get("token_type")).lower() != "bearer"
-                or not _opaque(answer.get("access_token")) or not _opaque(answer.get("refresh_token"))):
-            raise _denied()
-        return answer
+def _tokens(endpoint: Endpoint, form: dict[str, str]) -> dict[str, Any]:
+    answer = endpoint.post("token", form)
+    if (not isinstance(answer, dict) or str(answer.get("token_type")).lower() != "bearer"
+            or not is_opaque(answer.get("access_token")) or not is_opaque(answer.get("refresh_token"))):
+        raise _denied()
+    return answer
 
 
 class Session:
     """A signed-in person. Threads can share it."""
 
-    def __init__(self, endpoint: _Endpoint, issuer: str, audience: str, subject: str, id_token: str,
+    def __init__(self, endpoint: Endpoint, issuer: str, audience: str, subject: str, id_token: str,
                  access_token: str, refresh_token: str) -> None:
         self.issuer, self.subject = issuer, subject
         self._endpoint, self._audience, self._id_token = endpoint, audience, id_token
@@ -143,11 +119,14 @@ class Session:
                 raise _denied()
             if self._rotations == seen:
                 old, self._tokens = self._tokens[1], None
-                answer = self._endpoint.tokens({"grant_type": "refresh_token", "refresh_token": old})
+                answer = _tokens(self._endpoint, {"grant_type": "refresh_token", "refresh_token": old})
                 if answer["refresh_token"] == old:
                     raise _denied()
                 self._tokens = answer["access_token"], answer["refresh_token"]
                 self._rotations += 1
+                # A sign-out may have started meanwhile. It revokes the new token next.
+                if self._closed:
+                    raise _denied()
             return self._tokens[0]
 
     async def refresh_async(self) -> str:
@@ -186,15 +165,15 @@ class Session:
 class SignIn:
     """Handles whole sign-ins. Obtain it from Client.sign_in and share it between threads."""
 
-    def __init__(self, issuer: str, audience: str, timeout: float, locate: Callable[[], Endpoints],
-                 verify: Callable[[str, str, str], str], redirect_uri: str, client_secret: str | None,
+    def __init__(self, issuer: str, audience: str, endpoint: Endpoint,
+                 verify: Callable[[str, str, str], str], redirect_uri: str,
                  scope: str, store: TransactionStore | None) -> None:
-        if len(scope) > 256 or not _SCOPE.fullmatch(scope) or (client_secret is not None and not _opaque(client_secret)):
+        if len(scope) > 256 or not _SCOPE.fullmatch(scope):
             raise ValueError("invalid sign-in options")
         self._issuer, self._audience, self._verify = issuer, audience, verify
         self._redirect_uri, self._scope = _redirect(redirect_uri), scope
         self._store: TransactionStore = MemoryStore() if store is None else store
-        self._endpoint = _Endpoint(audience, client_secret, timeout, locate)
+        self._endpoint = endpoint
 
     def start(self) -> Start:
         """Create a sign-in for one browser."""
@@ -214,7 +193,7 @@ class SignIn:
     def finish(self, handle: str | None, query: str) -> Session:
         """Finish with the handle of this browser and the raw query of the callback."""
         # Consumed before anything else, so that a failed callback cannot be repeated.
-        pending = self._store.take(handle) if isinstance(handle, str) and _opaque(handle) else None
+        pending = self._store.take(handle) if isinstance(handle, str) and is_opaque(handle) else None
         if pending is None:
             raise _denied()
         try:
@@ -225,7 +204,7 @@ class SignIn:
         if (not hmac.compare_digest(state, pending["state"].encode()) or _only(fields, "iss") != self._issuer
                 or "error" in fields):
             raise _denied()
-        answer = self._endpoint.tokens({
+        answer = _tokens(self._endpoint, {
             "grant_type": "authorization_code", "code": _only(fields, "code"), "code_verifier": pending["verifier"],
             "redirect_uri": self._redirect_uri})
         id_token, access = answer.get("id_token", ""), answer["access_token"]
@@ -241,7 +220,7 @@ class SignIn:
         """Continue with data from Session.save. Only one holder may refresh at a time."""
         if (saved.get("issuer") != self._issuer or saved.get("audience") != self._audience
                 or not all(isinstance(saved.get(name), str) for name in ("subject", "id_token"))
-                or not _opaque(saved.get("access_token")) or not _opaque(saved.get("refresh_token"))):
+                or not is_opaque(saved.get("access_token")) or not is_opaque(saved.get("refresh_token"))):
             raise _denied()
         return Session(self._endpoint, self._issuer, self._audience, saved["subject"], saved["id_token"],
                        saved["access_token"], saved["refresh_token"])

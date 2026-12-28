@@ -11,8 +11,10 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 import jwt
 
+from ._endpoint import Endpoint, is_opaque
 from ._flow import SignIn, TransactionStore
 from ._keys import Discovery, Endpoints, KeyCache, import_keys, is_text
+from ._machine import Inspector, ServiceTokens
 from ._transport import VerificationError, get_json, valid_timeout
 
 _MAX_LIFETIME = 300
@@ -76,9 +78,22 @@ class Client:
     def sign_in(self, redirect_uri: str, *, client_secret: str | None = None, scope: str = "openid",
                 store: TransactionStore | None = None) -> SignIn:
         """Handle the whole sign-in. The redirect URI must equal the registered one."""
-        return SignIn(self._issuer, self._audience, self._timeout, lambda: self._endpoints(),
+        return SignIn(self._issuer, self._audience, self._endpoint(client_secret),
                       lambda nonce, id_token, access: self.login(nonce).verify(id_token, access).subject,
-                      redirect_uri, client_secret, scope, store)
+                      redirect_uri, scope, store)
+
+    def service_tokens(self, client_secret: str, scope: str) -> ServiceTokens:
+        """Get access tokens for this machine client. The audience is its client ID."""
+        return ServiceTokens(self._endpoint(client_secret), scope)
+
+    def inspector(self, client_secret: str) -> Inspector:
+        """Check access tokens of requests to this API. The audience is its client ID."""
+        return Inspector(self._endpoint(client_secret))
+
+    def _endpoint(self, secret: str | None) -> Endpoint:
+        if secret is not None and not is_opaque(secret):
+            raise ValueError("invalid client secret")
+        return Endpoint(self._audience, secret, self._timeout, lambda: self._endpoints())
 
     def user_info(self, access_token: str) -> Identity:
         """Check that an access token still belongs to a live session."""
