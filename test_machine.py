@@ -55,6 +55,11 @@ class MachineTests(unittest.TestCase):
             self.assertEqual(asyncio.run(self.tokens.get_async()), token)
         self.assertNotIn(SECRET, repr(self.tokens) + repr(self.inspector))
 
+    def test_client_id_is_form_encoded_in_the_header(self):
+        Client(self.issuer, "a+b:c d").service_tokens(SECRET, "demo.read").get()
+        self.assertEqual(self.calls()[0][1]["Authorization"],
+                         "Basic " + base64.b64encode(b"a%2Bb%3Ac+d:" + SECRET.encode()).decode())
+
     def test_outage(self):
         self.tokens.get()
         self.status = 503

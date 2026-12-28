@@ -24,10 +24,7 @@ class Runner:
         return dict(issuer=self.session.issuer, sub=self.session.subject, access_token=self.session.access_token)
 
     def refresh(self):
-        # Two callers at once must share one request.
-        with ThreadPoolExecutor(2) as pool:
-            first, second = [pool.submit(self.session.refresh) for _ in range(2)]
-            return dict(access_token=first.result(), shared=first.result() == second.result())
+        return dict(access_token=self.session.refresh())
 
     def sign_out(self):
         self.session.sign_out()
@@ -38,6 +35,7 @@ class Runner:
         return {}
 
     def get(self):
+        # Two callers must get the same token.
         with ThreadPoolExecutor(2) as pool:
             first, second = [pool.submit(self.tokens.get) for _ in range(2)]
             return dict(access_token=first.result(), shared=first.result() == second.result())

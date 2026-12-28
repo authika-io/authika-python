@@ -109,10 +109,21 @@ class Rules:
         self.assertEqual(self.code(browser, "GET", callback), 403)
         self.assertEqual(self.code(browser, "GET", "/"), 401)
 
-    outage = False
+    outage, no_logout = False, False
 
     def respond(self, path, headers, body):
-        return 503 if self.outage and path.endswith("/token") else super().respond(path, headers, body)
+        if self.outage and path.endswith("/token"):
+            return 503
+        answer = super().respond(path, headers, body)
+        if self.no_logout and path.endswith("openid-configuration"):
+            del answer["end_session_endpoint"]
+        return answer
+
+    def test_revokes_without_a_sign_out_address(self):
+        self.no_logout = True
+        browser = self.signed_in(self.app(sign_out_uri="https://app.example.test/bye"))
+        self.assertEqual(browser.send("POST", "/logout")[:2], (303, "/"))
+        self.assertIn("/realms/demo/revoke", self.fake.paths())
 
     def test_new_session_and_foreign_cookies(self):
         app = self.app()

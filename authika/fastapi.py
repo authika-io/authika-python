@@ -1,6 +1,7 @@
 """Sign-in for FastAPI. Install it with the extra authika[fastapi]."""
 import asyncio
 from collections import OrderedDict
+from contextlib import suppress
 import re
 import secrets
 from threading import Lock
@@ -152,12 +153,11 @@ class WebSignIn:
         if session:
             await asyncio.to_thread(self._sessions.delete, _read(request, self._cookie) or "")
             # The local session is gone, also when the issuer does not answer.
-            try:
-                if self._options.sign_out_uri is not None:
-                    location = await asyncio.to_thread(session.sign_out_url, self._options.sign_out_uri)
+            with suppress(VerificationError, Unavailable):
                 await session.sign_out_async()
-            except (VerificationError, Unavailable):
-                pass
+            if self._options.sign_out_uri is not None:
+                with suppress(Unavailable):
+                    location = await asyncio.to_thread(session.sign_out_url, self._options.sign_out_uri)
         response = self._redirect(location)
         self._set(response, self._cookie, "", 0)
         return response

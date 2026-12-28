@@ -3,7 +3,7 @@ import base64
 from collections.abc import Callable
 import re
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, urlencode
 
 from ._keys import Endpoints
 from ._transport import Unavailable, post_form
@@ -20,8 +20,9 @@ class Endpoint:
 
     def __init__(self, audience: str, secret: str | None, timeout: float, locate: Callable[[], Endpoints]) -> None:
         self._audience, self._timeout, self._locate = audience, timeout, locate
+        # Form-encoded before joining (RFC 6749 section 2.3.1). Secrets need no encoding.
         self._authorization = None if secret is None else "Basic " + base64.b64encode(
-            f"{audience}:{secret}".encode()).decode()
+            f"{quote_plus(audience)}:{secret}".encode()).decode()
 
     def url(self, name: str) -> str:
         url: str | None = getattr(self._locate(), name)

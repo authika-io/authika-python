@@ -1,5 +1,6 @@
 """Sign-in for Django with its server-side sessions. Install it with the extra authika[django]."""
 from collections.abc import Callable
+from contextlib import suppress
 from functools import wraps
 from time import time
 from typing import Any
@@ -126,10 +127,9 @@ class WebSignIn:
         request.session.flush()
         if session:
             # The local session is gone, also when the issuer does not answer.
-            try:
-                if self._options.sign_out_uri is not None:
-                    location = session.sign_out_url(self._options.sign_out_uri)
+            with suppress(VerificationError, Unavailable):
                 session.sign_out()
-            except (VerificationError, Unavailable):
-                pass
+            if self._options.sign_out_uri is not None:
+                with suppress(Unavailable):
+                    location = session.sign_out_url(self._options.sign_out_uri)
         return _redirect(location)
