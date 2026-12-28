@@ -11,6 +11,7 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 import jwt
 
+from ._flow import SignIn, TransactionStore
 from ._keys import Discovery, Endpoints, KeyCache, import_keys, is_text
 from ._transport import VerificationError, get_json, valid_timeout
 
@@ -61,7 +62,8 @@ class Client:
         if _DEMO.get(issuer) != audience or audience is None:
             raise ValueError("unsupported issuer")
         client = cls(issuer, audience, timeout=timeout, jwks=jwks)
-        endpoints = Endpoints(issuer + "/keys", issuer + "/userinfo")
+        endpoints = Endpoints(issuer + "/keys", issuer + "/userinfo", issuer + "/authorize", issuer + "/token",
+                              issuer + "/revoke")
         client._endpoints = lambda: endpoints
         return client
 
@@ -70,6 +72,13 @@ class Client:
         if not is_text(nonce):
             raise ValueError("invalid nonce")
         return Login(self, nonce)
+
+    def sign_in(self, redirect_uri: str, *, client_secret: str | None = None, scope: str = "openid",
+                store: TransactionStore | None = None) -> SignIn:
+        """Handle the whole sign-in. The redirect URI must equal the registered one."""
+        return SignIn(self._issuer, self._audience, self._timeout, lambda: self._endpoints(),
+                      lambda nonce, id_token, access: self.login(nonce).verify(id_token, access).subject,
+                      redirect_uri, client_secret, scope, store)
 
     def user_info(self, access_token: str) -> Identity:
         """Check that an access token still belongs to a live session."""

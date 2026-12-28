@@ -131,12 +131,25 @@ def send(method: str, url: str, timeout: float, limit: int, headers: dict[str, s
 
 def get_json(url: str, timeout: float, bearer: str | None = None) -> Any:
     """Return the parsed body of a 200 answer, or None when it is too large or not JSON."""
-    headers = {"Accept": "application/json"} | ({"Authorization": "Bearer " + bearer} if bearer else {})
+    return _request("GET", url, timeout, {"Authorization": "Bearer " + bearer} if bearer else {}, None, (401, 403))
+
+
+def post_form(url: str, timeout: float, form: str, authorization: str | None) -> Any:
+    """Send a form once. HTTP 400 and 401 mean that the issuer refused it."""
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if authorization:
+        headers["Authorization"] = authorization
+    return _request("POST", url, timeout, headers, form, (400, 401))
+
+
+def _request(method: str, url: str, timeout: float, headers: dict[str, str], form: str | None,
+             refusals: tuple[int, ...]) -> Any:
+    headers = {"Accept": "application/json"} | headers
     try:
-        status, body = send("GET", url, timeout, MAX_BODY, headers)
+        status, body = send(method, url, timeout, MAX_BODY, headers, form)
     except (OSError, HTTPException, ValueError):
         raise Unavailable("issuer unavailable") from None
-    if status in (401, 403):
+    if status in refusals:
         raise VerificationError("login rejected")
     if status != 200:
         raise Unavailable("issuer unavailable")
