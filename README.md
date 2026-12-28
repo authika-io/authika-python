@@ -108,6 +108,34 @@ on port 8081 with their web clients.
 `Identity` instead of the subject. The admin client moved from `authika_admin`
 to `authika` and returns objects instead of dictionaries.
 
+## Machine clients
+
+A service without a person gets its own access tokens, and an API checks the
+tokens of its callers. In both cases the audience is the client ID of your own
+service. So far only the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+offers this, not the sign-in service.
+
+```python
+service = Client(issuer, "east-service")
+tokens = service.service_tokens(client_secret, "demo.read")
+access_token = tokens.get()
+
+inspector = Client(issuer, "east-inspector").inspector(api_secret)
+caller = inspector.authorize(headers.get("Authorization"), "demo.read")
+print(caller.client_id, caller.scopes)
+```
+
+- `get` keeps the token until 30 seconds before it expires, or half of a
+  shorter life. Simultaneous calls share one request. An outage leaves an unexpired token usable, and a
+  failed request is repeated after five seconds at the earliest.
+- `authorize` checks the `Authorization` header and one scope. `inspect` only
+  returns what the issuer says about a token: active, client ID and scopes.
+- `VerificationError` means that the token or scope is missing. `Unavailable` means that
+  the issuer gave no clear answer, so grant nothing. Refused credentials of the
+  API itself also count as unavailable.
+- Inspections are never cached, so a revocation counts at once.
+
 ## Admin client
 
 The client manages users and clients of one realm in the
