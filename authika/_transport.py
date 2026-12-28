@@ -64,6 +64,22 @@ def remaining(deadline: float) -> float:
     return left
 
 
+def _connect(host: str, port: int, deadline: float) -> socket.socket:
+    """Try each address of the host within one shared deadline."""
+    failure: OSError = OSError()
+    for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        left = remaining(deadline)
+        sock = socket.socket(family, kind, protocol)
+        try:
+            sock.settimeout(left)
+            sock.connect(address)
+            return sock
+        except OSError as error:
+            sock.close()
+            failure = error
+    raise failure
+
+
 def _encrypt(sock: socket.socket, host: str, deadline: float) -> ssl.SSLSocket:
     secured = ssl.create_default_context().wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
     try:
@@ -92,7 +108,7 @@ def send(method: str, url: str, timeout: float, limit: int, headers: dict[str, s
     secure = parts.scheme == "https"
     port = parts.port or (443 if secure else 80)
     deadline = monotonic() + timeout
-    sock = socket.create_connection((host, port), timeout)
+    sock = _connect(host, port, deadline)
     connection = HTTPConnection(host, port)
     connection.default_port = 443 if secure else 80
     try:

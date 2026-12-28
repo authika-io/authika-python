@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import tempfile
 import time
@@ -138,6 +139,7 @@ class SignInTests(unittest.TestCase):
                       self.sign(iss=self.issuer + "x"), self.sign(aud="other"), self.sign(aud=["web", "other"]),
                       self.sign(nonce="other"), self.sign(sub=""), self.sign(sub=1), self.sign(exp=1),
                       self.sign(exp=now + 400), self.sign(iat=now + 90, exp=now + 100), self.sign(iat=True),
+                      self.sign(nbf=now + 90), self.sign(nbf=None),
                       self.sign(headers={"crit": ["x"], "x": 1}), self.sign(headers={"typ": "at+jwt"})]:
             login = self.client.login("private_nonce")
             with self.assertRaises(VerificationError):
@@ -234,6 +236,20 @@ class SignInTests(unittest.TestCase):
             asyncio.run(client.login("private_nonce").verify_async(self.sign(), BEARER))
         self.assertLess(time.monotonic() - start, 0.6)
         self.assertNotIn("private", str(caught.exception))
+
+    def test_all_addresses_of_a_host_share_the_limit(self):
+        # A listener with a full queue leaves further connections unanswered.
+        with socket.socket() as busy, socket.socket() as first, socket.socket() as second:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(0)
+            for waiting in (first, second):
+                waiting.setblocking(False)
+                waiting.connect_ex(busy.getsockname())
+            address = (socket.AF_INET, socket.SOCK_STREAM, 6, "", busy.getsockname())
+            start = time.monotonic()
+            with patch("socket.getaddrinfo", return_value=[address] * 3), self.assertRaises(Unavailable):
+                self.new(timeout=0.3).user_info(BEARER)
+            self.assertLess(time.monotonic() - start, 0.5)
 
     def test_https_requires_a_trusted_certificate(self):
         now = datetime.datetime.now(datetime.timezone.utc)

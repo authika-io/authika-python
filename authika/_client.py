@@ -103,9 +103,10 @@ class Client:
             audience, now = claims["aud"], int(time())
             if isinstance(audience, list) and len(audience) == 1:
                 audience = audience[0]
-            issued, expires = claims["iat"], claims["exp"]
+            issued, expires, starts = claims["iat"], claims["exp"], claims.get("nbf", 0)
             if (claims["iss"] != self._issuer or audience != self._audience or claims["nonce"] != nonce
                     or not is_text(claims["sub"]) or type(issued) is not int or type(expires) is not int
+                    or type(starts) is not int or starts > now + _CLOCK_SKEW
                     or issued > now + _CLOCK_SKEW or expires <= now
                     or not 0 < expires - issued <= _MAX_LIFETIME):
                 raise ValueError
