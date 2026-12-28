@@ -5,7 +5,46 @@ and includes type hints. It is a pre-release without a human security review,
 so do not use it for real identities yet. Install it from a checkout with
 `python -m pip install .`.
 
-## Check a sign-in
+## Sign in
+
+```python
+from authika import Client
+
+# Once per realm. Issuer and audience come from trusted configuration.
+client = Client("https://login.example.com/realms/demo", "web")
+sign_in = client.sign_in("https://app.example.com/callback")
+
+# Login route: remember the handle for this browser and redirect to the URL.
+started = sign_in.start()
+
+# Callback route: pass the handle and the raw query of the request.
+session = sign_in.finish(handle, query)
+print(session.issuer, session.subject)
+
+access_token = session.refresh()
+session.sign_out()
+```
+
+`start_async`, `finish_async`, `refresh_async` and `sign_out_async` do the same in
+a worker thread.
+
+- Keep the handle in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie or in the server-side
+  session. It ties the callback to the browser that started it.
+- `finish` uses up the sign-in, even when it fails. Start again after any error.
+- A failed refresh ends the session, because the issuer may already have used up
+  the token. Simultaneous calls share one request.
+- Save the session on the server after every refresh and protect it like a
+  password. Only one process may refresh it at a time.
+- Sign-out ends local access at once. `Unavailable` then means that the issuer
+  did not confirm it.
+- `store` takes a shared store with an atomic `take` when several processes run.
+  The default `MemoryStore` keeps up to 10000 pending sign-ins for ten minutes.
+- `client_secret` authenticates an application that has a secret. `scope` starts
+  with `openid`, the default.
+
+## Check tokens yourself
+
+Use this when other code handles the redirect and the code exchange.
 
 ```python
 from authika import Client
@@ -104,10 +143,9 @@ and regenerate it instead of editing that file.
 
 ## Tests
 
-Run `python3 -B test_authika.py` and `python3 -B test_admin.py` from the
+Run `python3 -B test_authika.py`, `test_flow.py` and `test_admin.py` from the
 repository root, and `mypy --strict authika`. The tests start loopback servers
-on free ports. The Authika repository runs `live.py`, `live_admin.py` and
-`cases.py` against running issuers with synthetic input on stdin.
+on free ports. The Authika repository runs `live.py`, `live_admin.py`,
+`cases.py` and `flow_runner.py` against running issuers with synthetic input on stdin.
 
-Code exchange, durable transactions and human security review remain
-prerequisites for broader use.
+A human security review remains a prerequisite for broader use.
