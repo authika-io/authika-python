@@ -5,7 +5,95 @@ and includes type hints. It is a pre-release without a human security review,
 so do not use it for real identities yet. Install it from a checkout with
 `python -m pip install .`.
 
-## Check a sign-in
+## Sign in
+
+```python
+from authika import Client
+
+# Once per realm. Issuer and audience come from trusted configuration.
+client = Client("https://login.example.com/realms/demo", "web")
+sign_in = client.sign_in("https://app.example.com/callback")
+
+# Login route: remember the handle for this browser and redirect to the URL.
+started = sign_in.start()
+
+# Callback route: pass the handle and the raw query of the request.
+session = sign_in.finish(handle, query)
+print(session.issuer, session.subject)
+
+access_token = session.refresh()
+session.sign_out()
+```
+
+`start_async`, `finish_async`, `refresh_async` and `sign_out_async` do the same in
+a worker thread.
+
+- Keep the handle in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie or in the server-side
+  session. It ties the callback to the browser that started it.
+- `finish` uses up the sign-in, even when it fails. Start again after any error.
+- A failed refresh ends the session, because the issuer may already have used up
+  the token. Simultaneous calls share one request.
+- Save the session on the server after every refresh and protect it like a
+  password. Only one process may refresh it at a time.
+- Sign-out ends local access at once. `Unavailable` then means that the issuer
+  did not confirm it.
+- `store` takes a shared store with an atomic `take` when several processes run.
+  The default `MemoryStore` keeps up to 10000 pending sign-ins for ten minutes.
+- `client_secret` authenticates an application that has a secret. `scope` starts
+  with `openid`, the default.
+
+## FastAPI and Django
+
+Install the package with the extra `fastapi` or `django`. It works without both.
+
+```python
+from authika.fastapi import WebSignIn
+
+auth = WebSignIn(sign_in)
+app.include_router(auth.router)
+
+@app.get("/")
+async def home(person: Annotated[Identity, Depends(auth.required)]) -> str:
+    return person.subject
+```
+
+```python
+from authika.django import CacheStore, WebSignIn
+
+sign_in = client.sign_in("https://app.example.com/callback", store=CacheStore())
+auth = WebSignIn(sign_in)
+
+@auth.required
+def home(request):
+    return HttpResponse(request.identity.subject)
+
+urlpatterns = [path("", include(auth.urls)), path("", home)]
+```
+
+- Both add `/login`, the path of the redirect URI and `/logout`, which accepts only
+  POST.
+- `required` sends browsers without a session to `/login` and answers everyone
+  else with 401. A refused sign-in is 403, an unavailable issuer 503.
+- The browser gets a new session ID with every sign-in. Sessions with their tokens
+  stay on the server for one hour at most (`lifetime`). A sign-out elsewhere takes effect
+  here only after that. `client.user_info` checks at once.
+- `auth.session(request)` returns the whole session, for example for its access token.
+  Do not refresh it there, because other requests can use the same one.
+- FastAPI: the cookies are `HttpOnly` and `SameSite=Lax`, and with an HTTPS redirect URI also
+  `Secure` and bound to the host. Several processes need a shared `sessions` store and a
+  shared `TransactionStore`. Sites below the same domain can still send a sign-out for a
+  visitor, because `SameSite` does not separate them.
+- Django: its own sessions are used, so set `SESSION_COOKIE_SECURE`. Signed-cookie
+  sessions are refused, because they would give the tokens to the browser. A sign-in
+  empties the session. The sign-out form needs `{% csrf_token %}`. Several
+  processes need a shared cache with an atomic `add`, such as Redis or Memcached.
+  Guarded views are synchronous.
+
+Complete servers are in `examples`.
+
+## Check tokens yourself
+
+Use this when other code handles the redirect and the code exchange.
 
 ```python
 from authika import Client
@@ -69,6 +157,34 @@ on port 8081 with their web clients.
 `Identity` instead of the subject. The admin client moved from `authika_admin`
 to `authika` and returns objects instead of dictionaries.
 
+## Machine clients
+
+A service without a person gets its own access tokens, and an API checks the
+tokens of its callers. In both cases the audience is the client ID of your own
+service. So far only the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+offers this, not the sign-in service.
+
+```python
+service = Client(issuer, "east-service")
+tokens = service.service_tokens(client_secret, "demo.read")
+access_token = tokens.get()
+
+inspector = Client(issuer, "east-inspector").inspector(api_secret)
+caller = inspector.authorize(headers.get("Authorization"), "demo.read")
+print(caller.client_id, caller.scopes)
+```
+
+- `get` keeps the token until 30 seconds before it expires, or half of a
+  shorter life. Simultaneous calls share one request. An outage leaves an unexpired token usable, and a
+  failed request is repeated after five seconds at the earliest.
+- `authorize` checks the `Authorization` header and one scope. `inspect` only
+  returns what the issuer says about a token: active, client ID and scopes.
+- `VerificationError` means that the token or scope is missing. `Unavailable` means that
+  the issuer gave no clear answer, so grant nothing. Refused credentials of the
+  API itself also count as unavailable.
+- Inspections are never cached, so a revocation counts at once.
+
 ## Admin client
 
 The client manages users and clients of one realm in the
@@ -104,10 +220,10 @@ and regenerate it instead of editing that file.
 
 ## Tests
 
-Run `python3 -B test_authika.py` and `python3 -B test_admin.py` from the
-repository root, and `mypy --strict authika`. The tests start loopback servers
-on free ports. The Authika repository runs `live.py`, `live_admin.py` and
-`cases.py` against running issuers with synthetic input on stdin.
+Run `python3 -B test_authika.py`, `test_flow.py`, `test_machine.py`,
+`test_web.py` and `test_admin.py` from the repository root, and `mypy --strict authika`.
+`test_web.py` needs both extras and `httpx`. The tests start loopback servers
+on free ports. The Authika repository runs `live.py`, `live_admin.py`,
+`cases.py` and `flow_runner.py` against running issuers with synthetic input on stdin.
 
-Code exchange, durable transactions and human security review remain
-prerequisites for broader use.
+A human security review remains a prerequisite for broader use.
